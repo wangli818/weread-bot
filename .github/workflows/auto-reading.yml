@@ -374,3 +374,20 @@ jobs:
         EOF
         python scripts/notify.py "$(cat "$RUNNER_TEMP/failure-message.txt")" --event session_failure
 
+    - name: Heartbeat ping (optional)
+      # 外置心跳：schedule 整体静默时，仓库里的 Schedule Watchdog 也跟着静默，
+      # 不会有任何告警——2026-12-05 之后的 8 天就是这样。只有外部监控能发现
+      # "该来的运行没来"。配置 Secret HEARTBEAT_URL（例如 healthchecks.io 的
+      # ping 地址）后，每次运行结束上报一次；未配置时本步骤直接跳过，不影响现有流程。
+      if: always() && github.event_name != 'pull_request'
+      continue-on-error: true
+      env:
+        HEARTBEAT_URL: ${{ secrets.HEARTBEAT_URL }}
+      run: |
+        if [ -z "$HEARTBEAT_URL" ]; then
+          echo "::notice::未配置 Secret HEARTBEAT_URL，跳过心跳上报"
+          exit 0
+        fi
+        curl -fsS -m 10 --retry 2 "$HEARTBEAT_URL" \
+          || echo "::warning::心跳上报失败（不影响本次运行结果）"
+
