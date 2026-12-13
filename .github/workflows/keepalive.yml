@@ -1,0 +1,63 @@
+name: Keepalive
+
+# 为什么需要这个 workflow
+# ----------------------
+# 公开仓库连续 60 天没有任何活动时，GitHub 会自动停用所有 schedule 触发，
+# 而且不发任何通知，页面上只有一条横幅。本仓库 2026-11-14 之后没有新提交，
+# 按这条规则约 2027-01-13 会被再次静默停用。
+# 这里每月推一个空提交，把"仓库活动"的计时器重置掉。
+#
+# 局限：keepalive 自己也是 schedule 触发，它只能延缓"60 天不活跃"这条规则，
+# 治不了调度器整体不派发 schedule 事件的情况（那种情况只能靠外部心跳发现）。
+
+on:
+  schedule:
+    - cron: '23 9 1 * *'   # 每月 1 日 UTC 09:23（避开整点，排队更少）
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Push empty commit
+      env:
+        DEFAULT_TOKEN: ${{ github.token }}
+        GH_PAT: ${{ secrets.GH_PAT }}
+        REPO: ${{ github.repository }}
+        BRANCH: ${{ github.ref_name }}
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git commit --allow-empty -m "chore(keepalive): 保持仓库活跃，避免定时任务被自动停用"
+
+        pushed=0
+        for token in "$DEFAULT_TOKEN" "$GH_PAT"; do
+          if [ -z "$token" ]; then
+            continue
+          fi
+          if git push "https://x-access-token:${token}@github.com/${REPO}.git" "HEAD:${BRANCH}"; then
+            echo "::notice::keepalive 空提交已推送，60 天不活跃计时器已重置"
+            pushed=1
+            break
+          fi
+          echo "::warning::当前 token 推送失败，尝试下一个"
+        done
+
+        if [ "$pushed" -ne 1 ]; then
+          echo "::error::keepalive 推送失败：GITHUB_TOKEN 与 GH_PAT 均不可用或缺少 contents 写权限"
+          exit 1
+        fi
